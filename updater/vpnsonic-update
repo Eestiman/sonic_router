@@ -49,19 +49,38 @@ resolve_cdn() {
     latest="$(sed -n 's/^[[:space:]]*"\([0-9][0-9A-Za-z._-]*\)",*$/\1/p' "$metadata" | sed -n '1p')"
     if echo "$latest" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}([._-][A-Za-z0-9]+)?$'; then
       CDN_BASE="https://cdn.jsdelivr.net/gh/${REPOSITORY}@v${latest}/dist"
+      RAW_BASE="https://raw.githubusercontent.com/${REPOSITORY}/v${latest}/dist"
     fi
   fi
   rm -f "$metadata"
 }
 
-fetch() {
-  name="$1"
-  output="$2"
-  nonce="$(date +%s 2>/dev/null || echo 1)"
-  download_url "${CDN_BASE}/${name}?v=${nonce}" "$output" && return 0
-  download_url "${RAW_BASE}/${name}?v=${nonce}" "$output" && return 0
-  download_url "${MIRROR_BASE}/${name}" "$output" && return 0
-  download_url "${DIRECT_BASE}/${name}" "$output" && return 0
+fetch_pair() {
+  for base in "$CDN_BASE" "$RAW_BASE" "$MIRROR_BASE" "$DIRECT_BASE"; do
+    rm -f "$WORK/manifest.txt" "$WORK/manifest.clean" "$WORK/$ARCHIVE_NAME"
+    download_url "${base}/manifest.txt" "$WORK/manifest.txt" || continue
+    tr -d '\r' < "$WORK/manifest.txt" > "$WORK/manifest.clean"
+    mv "$WORK/manifest.clean" "$WORK/manifest.txt"
+
+    candidate_version="$(sed -n 's/^VERSION=//p' "$WORK/manifest.txt" | sed -n '1p')"
+    candidate_archive="$(sed -n 's/^ARCHIVE=//p' "$WORK/manifest.txt" | sed -n '1p')"
+    candidate_hash="$(sed -n 's/^SHA256=//p' "$WORK/manifest.txt" | sed -n '1p')"
+
+    echo "$candidate_version" |
+      grep -Eq '^[0-9]+(\.[0-9]+){1,3}([._-][A-Za-z0-9]+)?$' || continue
+    [ "$candidate_archive" = "$ARCHIVE_NAME" ] || continue
+    echo "$candidate_hash" | grep -Eq '^[0-9a-f]{64}$' || continue
+
+    status "Загрузка версии ${candidate_version}…"
+    download_url "${base}/${candidate_archive}" "$WORK/$candidate_archive" || continue
+    actual="$(sha256sum "$WORK/$candidate_archive" | awk '{print $1}')"
+    [ "$actual" = "$candidate_hash" ] || continue
+
+    version="$candidate_version"
+    archive="$candidate_archive"
+    expected="$candidate_hash"
+    return 0
+  done
   return 1
 }
 
@@ -87,29 +106,13 @@ fi
 
 status "Проверка новой версии…"
 resolve_cdn
-fetch "manifest.txt" "$WORK/manifest.txt" || fail "GitHub и резервное зеркало недоступны"
-tr -d '\r' < "$WORK/manifest.txt" > "$WORK/manifest.clean"
-mv "$WORK/manifest.clean" "$WORK/manifest.txt"
-
-version="$(sed -n 's/^VERSION=//p' "$WORK/manifest.txt" | sed -n '1p')"
-archive="$(sed -n 's/^ARCHIVE=//p' "$WORK/manifest.txt" | sed -n '1p')"
-expected="$(sed -n 's/^SHA256=//p' "$WORK/manifest.txt" | sed -n '1p')"
-
-echo "$version" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}([._-][A-Za-z0-9]+)?$' ||
-  fail "некорректная версия в manifest.txt"
-[ "$archive" = "$ARCHIVE_NAME" ] || fail "неожиданное имя архива"
-echo "$expected" | grep -Eq '^[0-9a-f]{64}$' || fail "некорректная контрольная сумма"
+fetch_pair || fail "не удалось скачать согласованную пару manifest.txt и архива"
 
 current="$(cat /etc/vpnsonic-version 2>/dev/null || echo 0.0.0)"
 if [ "$current" = "$version" ]; then
   status "Установлена актуальная версия ${version}"
   exit 0
 fi
-
-status "Загрузка версии ${version}…"
-fetch "$archive" "$WORK/$archive" || fail "не удалось скачать архив обновления"
-actual="$(sha256sum "$WORK/$archive" | awk '{print $1}')"
-[ "$actual" = "$expected" ] || fail "контрольная сумма архива не совпадает"
 
 if tar -tzf "$WORK/$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
   fail "архив содержит небезопасные пути"
