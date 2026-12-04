@@ -50,11 +50,12 @@ finally {
 }
 
 $Hash = (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
-@"
-VERSION=$Version
-ARCHIVE=sonic-router-update.tar.gz
-SHA256=$Hash
-"@ | Set-Content (Join-Path $Output 'manifest.txt') -Encoding ascii
+$Manifest = "VERSION=$Version`nARCHIVE=sonic-router-update.tar.gz`nSHA256=$Hash`n"
+[IO.File]::WriteAllText(
+    (Join-Path $Output 'manifest.txt'),
+    $Manifest,
+    [Text.Encoding]::ASCII
+)
 
 Write-Host "Готово: $Output"
 Write-Host "Версия: $Version"

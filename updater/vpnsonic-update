@@ -23,8 +23,21 @@ fail() {
 fetch() {
   name="$1"
   output="$2"
-  wget -T 25 -q -O "$output" "${DIRECT_BASE}/${name}" && return 0
-  wget -T 40 -q -O "$output" "${MIRROR_BASE}/${name}" && return 0
+  rm -f "$output"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 35 wget -T 25 -q -O "$output" "${MIRROR_BASE}/${name}" &&
+      [ -s "$output" ] && return 0
+    rm -f "$output"
+    timeout 25 wget -T 15 -q -O "$output" "${DIRECT_BASE}/${name}" &&
+      [ -s "$output" ] && return 0
+  else
+    wget -T 25 -q -O "$output" "${MIRROR_BASE}/${name}" &&
+      [ -s "$output" ] && return 0
+    rm -f "$output"
+    wget -T 15 -q -O "$output" "${DIRECT_BASE}/${name}" &&
+      [ -s "$output" ] && return 0
+  fi
+  rm -f "$output"
   return 1
 }
 
@@ -50,6 +63,8 @@ fi
 
 status "Проверка новой версии…"
 fetch "manifest.txt" "$WORK/manifest.txt" || fail "GitHub и резервное зеркало недоступны"
+tr -d '\r' < "$WORK/manifest.txt" > "$WORK/manifest.clean"
+mv "$WORK/manifest.clean" "$WORK/manifest.txt"
 
 version="$(sed -n 's/^VERSION=//p' "$WORK/manifest.txt" | sed -n '1p')"
 archive="$(sed -n 's/^ARCHIVE=//p' "$WORK/manifest.txt" | sed -n '1p')"
