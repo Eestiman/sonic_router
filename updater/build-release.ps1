@@ -9,15 +9,18 @@ $UpdaterDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectDir = Split-Path -Parent $UpdaterDir
 $Stage = Join-Path $env:TEMP "sonic-router-$Version"
 $Output = Join-Path $UpdaterDir 'release'
+$Dist = Join-Path $ProjectDir 'dist'
 $Archive = Join-Path $Output 'sonic-router-update.tar.gz'
 
 Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $Output -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item $Dist -Recurse -Force -ErrorAction SilentlyContinue
 
 New-Item (Join-Path $Stage 'www\vpn') -ItemType Directory -Force | Out-Null
 New-Item (Join-Path $Stage 'www\cgi-bin') -ItemType Directory -Force | Out-Null
 New-Item (Join-Path $Stage 'updater') -ItemType Directory -Force | Out-Null
 New-Item $Output -ItemType Directory -Force | Out-Null
+New-Item $Dist -ItemType Directory -Force | Out-Null
 
 Copy-Item (Join-Path $ProjectDir 'vpn\index.html') (Join-Path $Stage 'www\vpn\index.html')
 Copy-Item (Join-Path $ProjectDir 'vpn\style.css') (Join-Path $Stage 'www\vpn\style.css')
@@ -56,6 +59,8 @@ $Manifest = "VERSION=$Version`nARCHIVE=sonic-router-update.tar.gz`nSHA256=$Hash`
     $Manifest,
     [Text.Encoding]::ASCII
 )
+Copy-Item $Archive (Join-Path $Dist 'sonic-router-update.tar.gz')
+Copy-Item (Join-Path $Output 'manifest.txt') (Join-Path $Dist 'manifest.txt')
 
 Write-Host "Готово: $Output"
 Write-Host "Версия: $Version"
