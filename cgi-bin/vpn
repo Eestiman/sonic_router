@@ -1,0 +1,770 @@
+#!/usr/bin/lua
+local function header()
+  io.write("Content-Type: application/json; charset=utf-8\r\n")
+  io.write("Cache-Control: no-store\r\n\r\n")
+end
+
+local function esc(s)
+  s = tostring(s or "")
+  s = s:gsub("\\", "\\\\")
+  s = s:gsub('"', '\\"')
+  s = s:gsub("\r", "")
+  s = s:gsub("\n", "\\n")
+  return s
+end
+
+local function decode(s)
+  s = s:gsub("+", " ")
+  s = s:gsub("%%(%x%x)", function(h)
+    return string.char(tonumber(h, 16))
+  end)
+  return s
+end
+
+local function parse(s)
+  local t = {}
+  if not s or s == "" then
+    return t
+  end
+  for pair in s:gmatch("[^&]+") do
+    local k, v = pair:match("^([^=]+)=(.*)$")
+    if k then
+      t[decode(k)] = decode(v or "")
+    end
+  end
+  return t
+end
+
+local function sh(cmd)
+  local f = io.popen(cmd)
+  if not f then
+    return ""
+  end
+  local out = f:read("*a") or ""
+  f:close()
+  return out:gsub("%s+$", "")
+end
+
+local function shell_quote(value)
+  return "'" .. tostring(value or ""):gsub("'", "'\\''") .. "'"
+end
+
+local function safe_text(value, max_length)
+  return type(value) == "string"
+    and #value > 0
+    and #value <= max_length
+    and not value:find("[%z\r\n]")
+end
+
+local function uci_get(key)
+  local allowed = key:match("^passwall%.[%w_@.%[%]-]+$")
+    or key:match("^wireless%.[%w_.-]+$")
+  if not allowed then
+    return ""
+  end
+  return sh("uci -q get '" .. key .. "'")
+end
+
+local function wifi_iface()
+  local wanted_phy = sh("iwinfo nl80211 phyname radio1 2>/dev/null")
+  if wanted_phy == "" then
+    wanted_phy = "phy1"
+  end
+  local current_phy = ""
+  local fallback = ""
+  local f = io.popen("iw dev 2>/dev/null")
+  if not f then
+    return ""
+  end
+  for line in f:lines() do
+    local phy_number = line:match("^phy#(%d+)")
+    if phy_number then
+      current_phy = "phy" .. phy_number
+    end
+    local iface = line:match("^%s*Interface%s+([%w_.-]+)")
+    if iface and current_phy == wanted_phy then
+      if iface:find("sta", 1, true) then
+        f:close()
+        return iface
+      end
+      fallback = fallback ~= "" and fallback or iface
+    end
+  end
+  f:close()
+  return fallback
+end
+
+local function wifi_status()
+  local output = sh("ifstatus wwan 2>/dev/null")
+  local iface = wifi_iface()
+  local signal
+  if iface ~= "" then
+    local info = sh("iwinfo " .. iface .. " info 2>/dev/null")
+    signal = tonumber(info:match("Signal:%s*(-?%d+)%s*dBm"))
+  end
+  return {
+    ssid = uci_get("wireless.wwan.ssid"),
+    up = output:match('"up"%s*:%s*true') ~= nil,
+    ip = output:match('"address"%s*:%s*"([^"]+)"') or "",
+    signal = signal
+  }
+end
+
+local function internal_wifi_status()
+  local password = uci_get("wireless.default_radio0.key")
+  local encryption = uci_get("wireless.default_radio0.encryption")
+  return {
+    ssid = uci_get("wireless.default_radio0.ssid"),
+    password = password,
+    has_password = password ~= "",
+    open = encryption == "none"
+  }
+end
+
+local function read_first_line(path)
+  local f = io.open(path, "r")
+  if not f then
+    return ""
+  end
+  local line = f:read("*l") or ""
+  f:close()
+  return line
+end
+
+local function update_status()
+  return {
+    version = read_first_line("/etc/vpnsonic-version"),
+    message = read_first_line("/tmp/vpnsonic-update.status"),
+    running = sh("[ -d /tmp/vpnsonic-update.lock ] && echo 1 || echo 0") == "1",
+    available = sh("command -v vpnsonic-update") ~= ""
+  }
+end
+
+local function wifi_security(encryption)
+  local upper = encryption:upper()
+  if upper:find("NONE", 1, true) or upper:find("OPEN", 1, true) then
+    return "none"
+  end
+  local has_sae = upper:find("SAE", 1, true) or upper:find("WPA3", 1, true)
+  local has_psk = upper:find("PSK", 1, true) or upper:find("WPA2", 1, true)
+  if has_sae and has_psk then
+    return "sae-mixed"
+  end
+  if has_sae then
+    return "sae"
+  end
+  if upper:find("WPA2", 1, true) then
+    return "psk2"
+  end
+  if upper:find("WPA", 1, true) then
+    if upper:find("TKIP", 1, true) and not upper:find("CCMP", 1, true) then
+      return "psk+tkip"
+    end
+    return "psk2"
+  end
+  return "unsupported"
+end
+
+local function scan_wifi()
+  local iface = wifi_iface()
+  if iface == "" then
+    return nil, "Интерфейс 5 ГГц не найден"
+  end
+  local f = io.popen("iwinfo " .. iface .. " scan 2>/dev/null")
+  if not f then
+    return nil, "Не удалось запустить сканирование"
+  end
+  local list = {}
+  local current
+  local function save_current()
+    if current and current.ssid and current.ssid ~= "" then
+      current.encryption = current.encryption or "Открытая"
+      current.security = wifi_security(current.encryption)
+      local old = list[current.ssid]
+      if not old or (current.signal or -200) > (old.signal or -200) then
+        list[current.ssid] = current
+      end
+    end
+  end
+  for line in f:lines() do
+    if line:match("^Cell%s+%d+") then
+      save_current()
+      current = {}
+    elseif current then
+      local ssid = line:match('ESSID:%s*"(.*)"')
+      if ssid then
+        current.ssid = ssid
+      end
+      local signal = line:match("Signal:%s*(-?%d+)%s*dBm")
+      if signal then
+        current.signal = tonumber(signal)
+      end
+      local channel = line:match("Channel:%s*(%d+)")
+      if channel then
+        current.channel = tonumber(channel)
+      end
+      local encryption = line:match("^%s*Encryption:%s*(.+)$")
+      if encryption then
+        current.encryption = encryption
+      end
+    end
+  end
+  f:close()
+  save_current()
+
+  do
+    local iw = io.popen(
+      "( iw dev " .. iface .. " scan 2>/dev/null || iw dev " .. iface .. " scan dump 2>/dev/null )"
+    )
+    if iw then
+      local network
+      local function save_iw_network()
+        if not network or not network.ssid or network.ssid == "" then
+          return
+        end
+        local cipher = network.ccmp and "CCMP" or (network.tkip and "TKIP" or "")
+        if network.sae and network.psk then
+          network.encryption = "WPA2/WPA3 PSK/SAE " .. cipher
+        elseif network.sae then
+          network.encryption = "WPA3 SAE " .. cipher
+        elseif network.rsn then
+          network.encryption = "WPA2 PSK " .. cipher
+        elseif network.wpa then
+          network.encryption = "WPA PSK " .. cipher
+        elseif network.privacy then
+          network.encryption = "WEP"
+        else
+          network.encryption = "Открытая"
+        end
+        network.security = wifi_security(network.encryption)
+        local old = list[network.ssid]
+        if not old or (network.signal or -200) > (old.signal or -200) then
+          list[network.ssid] = network
+        end
+      end
+
+      for line in iw:lines() do
+        if line:match("^BSS%s+") then
+          save_iw_network()
+          network = {}
+        elseif network then
+          local ssid = line:match("^%s*SSID:%s*(.*)$")
+          if ssid then
+            network.ssid = ssid
+          end
+          local signal = line:match("^%s*signal:%s*(-?[%d%.]+)%s*dBm")
+          if signal then
+            network.signal = math.floor(tonumber(signal) or -200)
+          end
+          local frequency = tonumber(line:match("^%s*freq:%s*(%d+)"))
+          if frequency then
+            if frequency == 2484 then
+              network.channel = 14
+            elseif frequency < 2500 then
+              network.channel = math.floor((frequency - 2407) / 5)
+            elseif frequency < 5950 then
+              network.channel = math.floor((frequency - 5000) / 5)
+            else
+              network.channel = math.floor((frequency - 5950) / 5)
+            end
+          end
+          if line:match("^%s*RSN:") then network.rsn = true end
+          if line:match("^%s*WPA:") then network.wpa = true end
+          if line:find("Authentication suites:", 1, true) then
+            if line:find("SAE", 1, true) then network.sae = true end
+            if line:find("PSK", 1, true) then network.psk = true end
+          end
+          if line:find("Pairwise ciphers:", 1, true) then
+            if line:find("CCMP", 1, true) then network.ccmp = true end
+            if line:find("TKIP", 1, true) then network.tkip = true end
+          end
+          if line:find("capability:", 1, true) and line:find("Privacy", 1, true) then
+            network.privacy = true
+          end
+        end
+      end
+      iw:close()
+      save_iw_network()
+    end
+  end
+
+  local result = {}
+  for _, item in pairs(list) do
+    result[#result + 1] = item
+  end
+  table.sort(result, function(a, b)
+    return (a.signal or -200) > (b.signal or -200)
+  end)
+  return result
+end
+
+local function valid_id(id)
+  return type(id) == "string" and id:match("^[%w_]+$") ~= nil
+end
+
+local function node_ids()
+  local ids = {}
+  local f = io.popen("uci show passwall 2>/dev/null")
+  if not f then
+    return ids
+  end
+  for line in f:lines() do
+    local id = line:match("^passwall%.([%w_]+)=nodes$")
+    if id then
+      ids[#ids + 1] = id
+    end
+  end
+  f:close()
+  return ids
+end
+
+local function subscription_ids()
+  local ids = {}
+  local f = io.popen("uci show passwall 2>/dev/null")
+  if not f then
+    return ids
+  end
+  for line in f:lines() do
+    local id = line:match("^passwall%.(.+)=subscribe_list$")
+    local named = id and id:match("^[%w_]+$")
+    local anonymous = id and id:match("^@subscribe_list%[%d+%]$")
+    if named or anonymous then
+      ids[#ids + 1] = id
+    end
+  end
+  f:close()
+  return ids
+end
+
+local function subscriptions()
+  local list = {}
+  for _, id in ipairs(subscription_ids()) do
+    local name = uci_get("passwall." .. id .. ".remark")
+    if name == "" then
+      name = uci_get("passwall." .. id .. ".remarks")
+    end
+    list[#list + 1] = {
+      id = id,
+      name = name ~= "" and name or id
+    }
+  end
+  table.sort(list, function(a, b)
+    return a.name < b.name
+  end)
+  return list
+end
+
+local function find_subscription(list, id)
+  for _, item in ipairs(list) do
+    if item.id == id then
+      return item
+    end
+  end
+  return nil
+end
+
+local function selected_subscription(list)
+  local selected = find_subscription(list, uci_get("passwall.@global[0].vpnui_subscription"))
+  if selected then
+    return selected
+  end
+
+  local node = uci_get("passwall.@global[0].tcp_node")
+  local source = uci_get("passwall." .. node .. ".group")
+  if source == "" then
+    source = uci_get("passwall." .. node .. ".add_from")
+  end
+  for _, item in ipairs(list) do
+    if source == item.id or source == item.name then
+      return item
+    end
+  end
+  return list[1]
+end
+
+local function safe_host(value)
+  return value ~= "" and value:match("^[%w%.:_-]+$") ~= nil
+end
+
+local function safe_port(value)
+  local port = tonumber(value)
+  return value:match("^%d+$") ~= nil and port and port > 0 and port < 65536
+end
+
+local function belongs_to_subscription(id, subscription)
+  if not subscription then
+    return true
+  end
+  local fields = { "group", "add_from", "subscribe_id", "subscription" }
+  for _, field in ipairs(fields) do
+    local value = uci_get("passwall." .. id .. "." .. field)
+    if value == subscription.id or value == subscription.name then
+      return true
+    end
+  end
+  return false
+end
+
+local function servers(subscription)
+  local list = {}
+  for _, id in ipairs(node_ids()) do
+    local protocol = uci_get("passwall." .. id .. ".protocol")
+    local name = uci_get("passwall." .. id .. ".remarks")
+    if name ~= "" and protocol:sub(1, 1) ~= "_" and belongs_to_subscription(id, subscription) then
+      list[#list + 1] = {
+        id = id,
+        name = name,
+        protocol = protocol,
+        address = uci_get("passwall." .. id .. ".address"),
+        port = uci_get("passwall." .. id .. ".port")
+      }
+    end
+  end
+  table.sort(list, function(a, b)
+    return a.name < b.name
+  end)
+  return list
+end
+
+local function ping_servers(list)
+  if sh("command -v tcping") == "" then
+    return nil, "На роутере нет tcping"
+  end
+  local dir = "/tmp/vpn-ping-" .. tostring(os.time())
+  os.execute("mkdir -p '" .. dir .. "'")
+  local script = io.open(dir .. "/run.sh", "w")
+  if not script then
+    return nil, "Не удалось запустить проверку"
+  end
+  script:write("#!/bin/sh\n")
+  local count = 0
+  for _, item in ipairs(list) do
+    if safe_host(item.address) and safe_port(item.port) then
+      count = count + 1
+      script:write(string.format(
+        "( ms=$(tcping -q -c 1 -i 1 -t 2 -p %s %s 2>&1 | grep -o 'time=[0-9]*' | head -n 1 | cut -d= -f2); echo \"${ms:-fail}\" > '%s/%s' ) &\n",
+        item.port, item.address, dir, item.id
+      ))
+    end
+  end
+  script:write("wait\n")
+  script:close()
+  if count == 0 then
+    os.execute("rm -rf '" .. dir .. "'")
+    return nil, "У серверов нет адреса для проверки"
+  end
+  os.execute("sh '" .. dir .. "/run.sh'")
+  local pings = {}
+  for _, item in ipairs(list) do
+    local ms = sh("cat '" .. dir .. "/" .. item.id .. "' 2>/dev/null")
+    pings[item.id] = ms:match("^%d+$") and tonumber(ms) or false
+  end
+  os.execute("rm -rf '" .. dir .. "'")
+  return pings
+end
+
+local function status()
+  local enabled = uci_get("passwall.@global[0].enabled") == "1"
+  local node = uci_get("passwall.@global[0].tcp_node")
+  local keys = subscriptions()
+  local selected = selected_subscription(keys)
+  return enabled, node, keys, selected, servers(selected)
+end
+
+local function write_status(message, pings, wifi_networks)
+  local enabled, node, keys, selected, list = status()
+  local wifi = wifi_status()
+  local internal_wifi = internal_wifi_status()
+  local updater = update_status()
+  local server_parts = {}
+  for i, item in ipairs(list) do
+    local ping = ""
+    if pings then
+      ping = type(pings[item.id]) == "number" and string.format(',"ping":%d', pings[item.id]) or ',"ping":null'
+    end
+    server_parts[i] = string.format(
+      '{"id":"%s","name":"%s","protocol":"%s"%s}',
+      esc(item.id), esc(item.name), esc(item.protocol), ping
+    )
+  end
+  local key_parts = {}
+  for i, item in ipairs(keys) do
+    key_parts[i] = string.format(
+      '{"id":"%s","name":"%s"}',
+      esc(item.id), esc(item.name)
+    )
+  end
+  local wifi_networks_json = ""
+  if wifi_networks then
+    local network_parts = {}
+    for i, item in ipairs(wifi_networks) do
+      network_parts[i] = string.format(
+        '{"ssid":"%s","signal":%s,"channel":%s,"encryption":"%s","security":"%s"}',
+        esc(item.ssid),
+        item.signal and tostring(item.signal) or "null",
+        item.channel and tostring(item.channel) or "null",
+        esc(item.encryption),
+        esc(item.security)
+      )
+    end
+    wifi_networks_json = ',"wifiNetworks":[' .. table.concat(network_parts, ",") .. "]"
+  end
+  io.write(string.format(
+    '{"ok":true,"enabled":%s,"node":"%s","activeServerName":"%s","selectedKey":"%s","selectedKeyName":"%s","message":"%s","wifi":{"ssid":"%s","up":%s,"ip":"%s","signal":%s},"internalWifi":{"ssid":"%s","password":"%s","hasPassword":%s,"open":%s},"updater":{"version":"%s","message":"%s","running":%s,"available":%s},"subscriptions":[%s],"servers":[%s]%s}\n',
+    enabled and "true" or "false",
+    esc(node),
+    esc(uci_get("passwall." .. node .. ".remarks")),
+    esc(selected and selected.id or ""),
+    esc(selected and selected.name or ""),
+    esc(message or ""),
+    esc(wifi.ssid),
+    wifi.up and "true" or "false",
+    esc(wifi.ip),
+    wifi.signal and tostring(wifi.signal) or "null",
+    esc(internal_wifi.ssid),
+    esc(internal_wifi.password),
+    internal_wifi.has_password and "true" or "false",
+    internal_wifi.open and "true" or "false",
+    esc(updater.version ~= "" and updater.version or "локальная"),
+    esc(updater.message),
+    updater.running and "true" or "false",
+    updater.available and "true" or "false",
+    table.concat(key_parts, ","),
+    table.concat(server_parts, ","),
+    wifi_networks_json
+  ))
+end
+
+local function fail(message)
+  io.write(string.format('{"ok":false,"error":"%s"}\n', esc(message)))
+end
+
+local function commit_and_restart()
+  os.execute("uci commit passwall >/dev/null 2>&1")
+  os.execute("/etc/init.d/passwall restart >/dev/null 2>&1")
+end
+
+local function apply_node(id, subscription)
+  if not valid_id(id)
+    or uci_get("passwall." .. id .. ".remarks") == ""
+    or not belongs_to_subscription(id, subscription) then
+    return false
+  end
+  os.execute("uci set passwall.@global[0].tcp_node='" .. id .. "'")
+  os.execute("uci set passwall.@global[0].udp_node='tcp'")
+  return true
+end
+
+local function connect_wifi(ssid, security, password, channel)
+  local allowed_security = {
+    none = true,
+    psk2 = true,
+    ["psk+tkip"] = true,
+    ["psk+tkip+ccmp"] = true,
+    sae = true,
+    ["sae-mixed"] = true
+  }
+  if not safe_text(ssid, 32) then
+    return false, "Некорректное имя Wi‑Fi сети"
+  end
+  if not allowed_security[security] then
+    return false, "Тип защиты этой сети не поддерживается"
+  end
+  if security ~= "none" and (not safe_text(password, 64) or #password < 8) then
+    return false, "Введите пароль Wi‑Fi длиной не менее 8 символов"
+  end
+  local channel_number = tonumber(channel)
+  if not channel_number or channel_number < 1 or channel_number > 233 then
+    return false, "Не удалось определить канал Wi‑Fi сети"
+  end
+
+  os.execute("uci set wireless.radio1.disabled='0'")
+  os.execute("uci set wireless.radio1.channel=" .. shell_quote(tostring(channel_number)))
+  os.execute("uci set wireless.default_radio1.disabled='1'")
+  os.execute("uci set wireless.wwan=wifi-iface")
+  os.execute("uci set wireless.wwan.device='radio1'")
+  os.execute("uci set wireless.wwan.mode='sta'")
+  os.execute("uci set wireless.wwan.network='wwan'")
+  os.execute("uci set wireless.wwan.disabled='0'")
+  os.execute("uci set wireless.wwan.ssid=" .. shell_quote(ssid))
+  os.execute("uci set wireless.wwan.encryption=" .. shell_quote(security))
+  if security == "none" then
+    os.execute("uci -q delete wireless.wwan.key")
+  else
+    os.execute("uci set wireless.wwan.key=" .. shell_quote(password))
+  end
+  os.execute("uci set network.wwan=interface")
+  os.execute("uci set network.wwan.proto='dhcp'")
+  os.execute("uci commit wireless")
+  os.execute("uci commit network")
+  os.execute("wifi reload radio1 >/dev/null 2>&1 || wifi reload >/dev/null 2>&1")
+  os.execute("sleep 10")
+  return true
+end
+
+local function update_internal_wifi(ssid, password, open)
+  if not safe_text(ssid, 32) then
+    return false, "Введите SSID длиной от 1 до 32 символов"
+  end
+  local current_password = uci_get("wireless.default_radio0.key")
+  if not open and password ~= "" and (not safe_text(password, 64) or #password < 8) then
+    return false, "Пароль должен содержать не менее 8 символов"
+  end
+  if not open and password == "" and current_password == "" then
+    return false, "Введите пароль внутренней Wi‑Fi сети"
+  end
+
+  os.execute("uci set wireless.radio0.disabled='0'")
+  os.execute("uci set wireless.default_radio0=wifi-iface")
+  os.execute("uci set wireless.default_radio0.device='radio0'")
+  os.execute("uci set wireless.default_radio0.network='lan'")
+  os.execute("uci set wireless.default_radio0.mode='ap'")
+  os.execute("uci set wireless.default_radio0.disabled='0'")
+  os.execute("uci set wireless.default_radio0.ssid=" .. shell_quote(ssid))
+  if open then
+    os.execute("uci set wireless.default_radio0.encryption='none'")
+    os.execute("uci -q delete wireless.default_radio0.key")
+  else
+    os.execute("uci set wireless.default_radio0.encryption='psk2'")
+    if password ~= "" then
+      os.execute("uci set wireless.default_radio0.key=" .. shell_quote(password))
+    end
+  end
+  os.execute("uci commit wireless")
+  os.execute("sync")
+  os.execute("( sleep 2; wifi reload radio0 >/dev/null 2>&1 ) >/dev/null 2>&1 &")
+  return true
+end
+
+header()
+
+local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+if len < 0 or len > 8192 then
+  fail("Слишком большой запрос")
+  return
+end
+local body = ""
+if len > 0 then
+  body = io.read(len) or ""
+end
+local args = parse((os.getenv("QUERY_STRING") or "") .. "&" .. body)
+local action = args.action or "status"
+
+if action == "status" then
+  write_status("")
+elseif action == "update_version" then
+  local updater = update_status()
+  if not updater.available then
+    fail("Модуль обновления ещё не установлен")
+    return
+  end
+  if updater.running then
+    fail("Обновление уже выполняется")
+    return
+  end
+  local f = io.open("/tmp/vpnsonic-update.status", "w")
+  if f then
+    f:write("Запуск обновления…\n")
+    f:close()
+  end
+  os.execute("/usr/bin/vpnsonic-update >/dev/null 2>&1 &")
+  os.execute("sleep 1")
+  write_status("Обновление запущено")
+elseif action == "update_status" then
+  write_status("")
+elseif action == "wifi_scan" then
+  local networks, err = scan_wifi()
+  if not networks then
+    fail(err or "Не удалось найти Wi‑Fi сети")
+    return
+  end
+  write_status("Найдено сетей: " .. tostring(#networks), nil, networks)
+elseif action == "wifi_connect" then
+  local ok, err = connect_wifi(
+    args.ssid or "",
+    args.security or "",
+    args.password or "",
+    args.channel or ""
+  )
+  if not ok then
+    fail(err or "Не удалось сохранить Wi‑Fi сеть")
+    return
+  end
+  local wifi = wifi_status()
+  if wifi.up then
+    write_status("Подключено к «" .. wifi.ssid .. "»")
+  else
+    write_status("Настройки сохранены. Подключение ещё устанавливается")
+  end
+elseif action == "internal_wifi_update" then
+  local ok, err = update_internal_wifi(
+    args.ssid or "",
+    args.password or "",
+    args.open == "1"
+  )
+  if not ok then
+    fail(err or "Не удалось сохранить внутреннюю Wi‑Fi сеть")
+    return
+  end
+  write_status("Настройки внутренней Wi‑Fi сети сохранены")
+elseif action == "use_key" then
+  local keys = subscriptions()
+  local selected = find_subscription(keys, args.key or "")
+  if not selected then
+    fail("Ключ подписки не найден")
+    return
+  end
+  os.execute("uci set passwall.@global[0].vpnui_subscription='" .. selected.id .. "'")
+  os.execute("uci commit passwall >/dev/null 2>&1")
+  write_status("Выбран ключ «" .. selected.name .. "»")
+elseif action == "on" then
+  local _, _, _, selected = status()
+  if args.node and args.node ~= "" and not apply_node(args.node, selected) then
+    fail("Сервер не найден")
+    return
+  end
+  if uci_get("passwall.@global[0].tcp_node") == "" then
+    fail("Сначала выберите сервер")
+    return
+  end
+  os.execute("uci set passwall.@global[0].enabled='1'")
+  commit_and_restart()
+  write_status("VPN включён")
+elseif action == "off" then
+  os.execute("uci set passwall.@global[0].enabled='0'")
+  commit_and_restart()
+  write_status("VPN выключен")
+elseif action == "set" then
+  local _, _, _, selected = status()
+  if not apply_node(args.node, selected) then
+    fail("Сервер не найден")
+    return
+  end
+  os.execute("uci commit passwall >/dev/null 2>&1")
+  if uci_get("passwall.@global[0].enabled") == "1" then
+    os.execute("/etc/init.d/passwall restart >/dev/null 2>&1")
+  end
+  write_status("Сервер выбран")
+elseif action == "ping" then
+  local _, _, _, _, list = status()
+  local pings, err = ping_servers(list)
+  if not pings then
+    fail(err or "Не удалось измерить пинг")
+    return
+  end
+  write_status("Пинг завершён", pings)
+elseif action == "update" then
+  local _, _, _, selected = status()
+  if not selected then
+    fail("Сначала выберите ключ подписки")
+    return
+  end
+  local rc = os.execute("lua /usr/share/passwall/subscribe.lua start '" .. selected.id .. "' manual >>/tmp/log/passwall.log 2>&1")
+  if rc ~= 0 and rc ~= true then
+    fail("Не удалось обновить выбранный ключ")
+    return
+  end
+  write_status("Ключ «" .. selected.name .. "» обновлён")
+else
+  fail("Неизвестное действие")
+end

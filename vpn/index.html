@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VPN Sonic — управление VPN</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Unbounded:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=12">
+</head>
+<body>
+  <div class="scene">
+    <header class="top">
+      <a class="brand" href="https://bit.vpnsonic.online/" target="_blank" rel="noreferrer">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28">
+            <path d="M6 18c4-9 7-9 10 0s6 9 10 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M8 23c3.2-6.2 5.4-6.2 8 0s4.8 6.2 8 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity=".55"/>
+          </svg>
+        </span>
+        <span>VPN Sonic | РОУТЕРЫ</span>
+      </a>
+      <p class="status" id="status" data-on="0">
+        <span class="dot"></span>
+        <span id="status-text">VPN выключен</span>
+      </p>
+    </header>
+
+    <main class="panel">
+      <p class="eyebrow">Безопасный и быстрый доступ</p>
+      <h1>Управление подключением</h1>
+      <p class="lead" id="lead">Сеть роутера сейчас выходит напрямую. Выберите сервер и включите VPN.</p>
+
+      <form id="form">
+        <div class="wifi-grid">
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <p class="section-kicker">Интернет</p>
+                <h2>Внешняя Wi‑Fi сеть</h2>
+              </div>
+              <p class="connection-state" id="wifi-status">Проверяю подключение…</p>
+            </div>
+
+            <div class="field-row">
+              <label class="field" for="wifi-network">
+                <span>Доступная сеть</span>
+                <select id="wifi-network" name="wifi-network">
+                  <option value="">Нажмите «Найти сети»</option>
+                </select>
+              </label>
+              <button class="btn ghost side-button" id="wifi-scan" type="button">Найти сети</button>
+            </div>
+
+            <label class="field wifi-password" for="wifi-password">
+              <span>Пароль сети</span>
+              <input id="wifi-password" name="wifi-password" type="password" autocomplete="new-password" placeholder="Не нужен для открытой сети">
+            </label>
+
+            <button class="btn primary full-button" id="wifi-connect" type="button">Подключиться к Wi‑Fi</button>
+            <p class="meta" id="wifi-meta">Внешняя сеть ещё не выбрана</p>
+          </section>
+
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <p class="section-kicker">Локальная сеть</p>
+                <h2>Настройки внутреннего Wi‑Fi</h2>
+              </div>
+            </div>
+
+            <label class="field" for="internal-ssid">
+              <span>SSID</span>
+              <input id="internal-ssid" name="internal-ssid" type="text" maxlength="32" readonly>
+            </label>
+
+            <label class="field wifi-password" for="internal-password">
+              <span>Пароль</span>
+              <input id="internal-password" name="internal-password" type="text" maxlength="64" autocomplete="off" readonly>
+            </label>
+
+            <label class="checkbox-field" for="internal-open">
+              <input id="internal-open" name="internal-open" type="checkbox" disabled>
+              <span>Не использовать пароль</span>
+            </label>
+
+            <div class="internal-actions">
+              <button class="btn ghost" id="internal-edit" type="button">Изменить</button>
+              <button class="btn primary" id="internal-apply" type="button" disabled>Применить</button>
+            </div>
+            <p class="meta" id="internal-meta">Настройки загружаются…</p>
+          </section>
+        </div>
+
+        <section class="card">
+        <p class="selected-key">Выбран ключ <strong id="selected-key-name">—</strong></p>
+
+        <div class="key-row">
+          <label class="field" for="key">
+            <span>Ключ подписки</span>
+            <select id="key" name="key"></select>
+          </label>
+          <button class="btn ghost key-use" id="use-key" type="button">Использовать</button>
+        </div>
+        </section>
+
+        <section class="card">
+        <label class="field" for="server">
+          <span>Сервер</span>
+          <select id="server" name="server"></select>
+        </label>
+
+        <div class="actions">
+          <button class="btn primary" id="connect" type="button">Подключить</button>
+          <button class="btn ghost" id="disconnect" type="button">Отключить VPN</button>
+          <button class="btn ghost" id="ping" type="button">Пинг серверов</button>
+          <button class="btn ghost" id="refresh" type="button">Обновить ключ</button>
+        </div>
+
+        <p class="meta" id="meta">Подписка не обновлялась в этой сессии</p>
+        <p class="toast" id="toast" hidden></p>
+        </section>
+
+        <section class="card update-card">
+          <div>
+            <p class="section-kicker">Система</p>
+            <h2>Обновление страницы и настроек</h2>
+            <p class="meta" id="update-status">Текущая версия: локальная</p>
+          </div>
+          <button class="btn ghost" id="update-version" type="button">Обновить версию</button>
+        </section>
+      </form>
+    </main>
+
+    <footer class="foot">VPN Sonic · управление роутером</footer>
+  </div>
+  <script src="app.js?v=12"></script>
+</body>
+</html>
