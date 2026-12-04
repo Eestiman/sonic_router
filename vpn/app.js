@@ -102,7 +102,7 @@ function render() {
   serverSelect.disabled = state.busy || state.servers.length === 0;
 
   if (state.enabled && state.activeServerName) {
-    lead.textContent = `Сеть роутера выходит через ${state.activeServerName}.`;
+    lead.textContent = `Сеть роутера выходит через:\u00A0\u00A0${state.activeServerName}.`;
   } else if (state.subscriptions.length === 0) {
     lead.textContent = "В PassWall пока нет ключей подписки.";
   } else if (state.servers.length === 0) {
