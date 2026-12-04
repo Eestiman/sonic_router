@@ -2,6 +2,7 @@
 set -u
 
 REPOSITORY="Eestiman/sonic_router"
+CDN_API="https://data.jsdelivr.com/v1/package/gh/${REPOSITORY}"
 CDN_BASE="https://cdn.jsdelivr.net/gh/${REPOSITORY}@main/dist"
 RAW_BASE="https://raw.githubusercontent.com/${REPOSITORY}/main/dist"
 DIRECT_BASE="https://github.com/${REPOSITORY}/releases/latest/download"
@@ -42,6 +43,17 @@ download_url() {
   return 1
 }
 
+resolve_cdn() {
+  metadata="/tmp/vpnsonic-jsdelivr.json"
+  if download_url "$CDN_API" "$metadata"; then
+    latest="$(sed -n 's/^[[:space:]]*"\([0-9][0-9A-Za-z._-]*\)",*$/\1/p' "$metadata" | sed -n '1p')"
+    if echo "$latest" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}([._-][A-Za-z0-9]+)?$'; then
+      CDN_BASE="https://cdn.jsdelivr.net/gh/${REPOSITORY}@v${latest}/dist"
+    fi
+  fi
+  rm -f "$metadata"
+}
+
 fetch() {
   name="$1"
   output="$2"
@@ -74,6 +86,7 @@ if [ "$year" -lt 2025 ] 2>/dev/null; then
 fi
 
 status "Проверка новой версии…"
+resolve_cdn
 fetch "manifest.txt" "$WORK/manifest.txt" || fail "GitHub и резервное зеркало недоступны"
 tr -d '\r' < "$WORK/manifest.txt" > "$WORK/manifest.clean"
 mv "$WORK/manifest.clean" "$WORK/manifest.txt"
