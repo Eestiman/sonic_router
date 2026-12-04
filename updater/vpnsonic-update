@@ -3,6 +3,7 @@ set -u
 
 REPOSITORY="Eestiman/sonic_router"
 CDN_BASE="https://cdn.jsdelivr.net/gh/${REPOSITORY}@main/dist"
+RAW_BASE="https://raw.githubusercontent.com/${REPOSITORY}/main/dist"
 DIRECT_BASE="https://github.com/${REPOSITORY}/releases/latest/download"
 MIRROR_BASE="https://ghfast.top/https://github.com/${REPOSITORY}/releases/latest/download"
 WORK="/tmp/vpnsonic-update"
@@ -21,31 +22,34 @@ fail() {
   exit 1
 }
 
+download_url() {
+  url="$1"
+  output="$2"
+  rm -f "$output"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL -sS --connect-timeout 15 --max-time 40 --retry 1 \
+      -o "$output" "$url" && [ -s "$output" ] && return 0
+    rm -f "$output"
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 30 wget -T 20 -q -O "$output" "$url" &&
+      [ -s "$output" ] && return 0
+  else
+    wget -T 20 -q -O "$output" "$url" &&
+      [ -s "$output" ] && return 0
+  fi
+  rm -f "$output"
+  return 1
+}
+
 fetch() {
   name="$1"
   output="$2"
   nonce="$(date +%s 2>/dev/null || echo 1)"
-  rm -f "$output"
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 30 wget -T 20 -q -O "$output" "${CDN_BASE}/${name}?v=${nonce}" &&
-      [ -s "$output" ] && return 0
-    rm -f "$output"
-    timeout 35 wget -T 25 -q -O "$output" "${MIRROR_BASE}/${name}" &&
-      [ -s "$output" ] && return 0
-    rm -f "$output"
-    timeout 25 wget -T 15 -q -O "$output" "${DIRECT_BASE}/${name}" &&
-      [ -s "$output" ] && return 0
-  else
-    wget -T 20 -q -O "$output" "${CDN_BASE}/${name}?v=${nonce}" &&
-      [ -s "$output" ] && return 0
-    rm -f "$output"
-    wget -T 25 -q -O "$output" "${MIRROR_BASE}/${name}" &&
-      [ -s "$output" ] && return 0
-    rm -f "$output"
-    wget -T 15 -q -O "$output" "${DIRECT_BASE}/${name}" &&
-      [ -s "$output" ] && return 0
-  fi
-  rm -f "$output"
+  download_url "${CDN_BASE}/${name}?v=${nonce}" "$output" && return 0
+  download_url "${RAW_BASE}/${name}?v=${nonce}" "$output" && return 0
+  download_url "${MIRROR_BASE}/${name}" "$output" && return 0
+  download_url "${DIRECT_BASE}/${name}" "$output" && return 0
   return 1
 }
 
